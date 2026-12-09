@@ -69,6 +69,18 @@ def resolve_pool_pads(padding:int|Sequence[int], dims:int) -> Sequence[int]:
   if not isinstance(padding, int) and not (len(padding) == 2*dims or len(padding) == dims):
     raise ValueError(f"Padding must be an int or a sequence of length {dims} or {2*dims}, but got {padding=} with {dims=}.")
   return [padding]*2*dims if isinstance(padding, int) else (padding if len(padding) == 2*dims else [p for p in padding for _ in range(2)][::-1])
+def resolve_same_padding(input_shape:Sequence[int], kernel_size:Sequence[int], stride:Sequence[int],
+                         dilation:Sequence[int]) -> list[int]:
+  # TensorFlow/JAX-style "same" padding: the output spatial size is ceil(input / stride).
+  # The total padding needed is split with floor(total/2) on the leading side and the remainder on the trailing side,
+  # so an odd total puts the extra pad on the trailing side (e.g. 4->2 with k=3,s=2 gives (0,1) per axis).
+  # Returns the flat padding order accepted by Tensor.pad/resolve_pool_pads:
+  # (last-axis before, last-axis after, ..., first-axis before, first-axis after).
+  grouped = []
+  for i, k, s, d in zip(input_shape, kernel_size, stride, dilation):
+    pad_total = max(0, ceildiv(i, s) * s - s + d * (k - 1) + 1 - i)
+    grouped.append((pad_total // 2, pad_total - pad_total // 2))
+  return flatten((p_before, p_after) for p_before, p_after in reversed(grouped))
 def fromimport(mod, frm): return getattr(__import__(mod, fromlist=[frm]), frm)
 def _is_balanced(s:str) -> bool: return (d := 0, all((d := d + (c == '(') - (c == ')')) >= 0 for c in s))[1] and d == 0
 def strip_parens(fst:str) -> str: return fst[1:-1] if fst[:1]=='(' and fst[-1:]==')' and _is_balanced(fst[1:-1]) else fst

@@ -8,8 +8,13 @@ class TestNN(unittest.TestCase):
   def test_conv2d_same_padding_tuple_stride(self):
     Conv2d(1, 1, 3, stride=(1, 1), padding='same')
 
-  def test_conv2d_same_padding_invalid_stride(self):
-    self.assertRaises(ValueError, Conv2d, in_channels=16, out_channels=32, kernel_size=2, stride=2, padding='same')
+  def test_conv2d_same_padding_strided(self):
+    # padding='same' is resolved against the input shape and supports stride > 1 and dilation:
+    # output size is ceil(input / stride) with TensorFlow-style edge padding.
+    conv = Conv2d(in_channels=16, out_channels=32, kernel_size=2, stride=2, padding='same')
+    self.assertEqual(conv(Tensor.zeros(1, 16, 4, 4)).shape, (1, 32, 2, 2))
+    conv_dilated = Conv2d(1, 1, 3, stride=2, padding='same', dilation=2)
+    self.assertEqual(conv_dilated(Tensor.zeros(1, 1, 4, 4)).shape, (1, 1, 2, 2))
 
   def test_conv2d_same_padding_invalid_padding_str(self):
     self.assertRaises(ValueError, Conv2d, in_channels=16, out_channels=32, kernel_size=2, stride=1, padding='not_same')

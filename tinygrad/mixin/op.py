@@ -8,7 +8,7 @@ from tinygrad.uop import Ops, GroupOp
 from tinygrad.uop.ops import _broadcast_shape, resolve, smax, smin, identity_element, to_max_shape
 from tinygrad.dtype import ConstType, DType, DTypeLike, Invalid, PyConst, dtypes, least_upper_dtype, sum_acc_dtype, to_dtype, commit_int
 from tinygrad.helpers import all_int, argfix, ceildiv, flatten, flat_to_grouped, fully_flatten, get_shape, make_tuple, merge_dicts, prod
-from tinygrad.helpers import canonicalize_device, resolve_pool_pads, round_up, IMAGE, FLOAT16, WINO
+from tinygrad.helpers import canonicalize_device, resolve_pool_pads, resolve_same_padding, round_up, IMAGE, FLOAT16, WINO
 
 if TYPE_CHECKING:
   from tinygrad.uop.ops import sint
@@ -1580,20 +1580,25 @@ class OpMixin(ElementwiseMixin, ReduceMixin):
     ret = ret.reshape(bs, oy, ox, groups * (rcout - added_output_channels)).permute(0,3,1,2)
     return ret if bias is None else ret.add(bias.reshape(1, -1, 1, 1))
 
-  def conv2d(self, weight:Self, bias:Self|None=None, groups=1, stride=1, dilation=1, padding:int|Sequence[int]=0,
+  def conv2d(self, weight:Self, bias:Self|None=None, groups=1, stride=1, dilation=1, padding:int|str|Sequence[int]=0,
              dtype:DTypeLike|None=None) -> Self:
     """
     Applies a convolution over a tensor with a given `weight` and optional `bias`.
 
-    This function supports three different types of `padding`
+    This function supports four different types of `padding`
 
     1. `int` (single value):
       Applies the same padding value uniformly to all spatial dimensions.
 
-    2. `tuple[int, ...]` (length = number of spatial dimensions):
-      Specifies a distinct padding value for each spatial dimension in the form `(padding_height, padding_width, ...)`.
+    2. `str` (`"same"`):
+      TensorFlow/JAX-style same padding, resolved against the input shape, `stride` and `dilation`
+      (output size is `ceil(input / stride)`). Works with any stride and dilation.
 
-    3. `tuple[int, ...]` (length = 2 * number of spatial dimensions):
+    3. `tuple[int, ...]` (length = number of spatial dimensions):
+      Specifies a distinct padding value for each spatial dimension in the form
+      `(padding_height, padding_width, ...)`.
+
+    4. `tuple[int, ...]` (length = 2 * number of spatial dimensions):
       Specifies explicit padding for each side of each spatial dimension in the form
       `(padding_left, padding_right, padding_top, padding_bottom, ...)`.
 
@@ -1607,6 +1612,10 @@ class OpMixin(ElementwiseMixin, ReduceMixin):
     print(t.conv2d(w).numpy())
     ```
     """
+    if isinstance(padding, str):
+      if padding.lower() != "same": raise ValueError(f"Invalid padding string {padding!r}, only 'same' is supported")
+      _hw = weight.shape[2:]
+      padding = resolve_same_padding(self.shape[-len(_hw):], _hw, make_tuple(stride, len(_hw)), make_tuple(dilation, len(_hw)))
     if IMAGE: return self.image_conv2d(weight, bias, groups, stride, dilation, padding, dtype)
     if WINO and all(x == 3 for x in weight.shape[2:]) and stride == dilation == 1: return self._conv2d_winograd(weight, bias, groups, padding, dtype)
     (bs,cin_), (cout,cin), HW = self.shape[:2], weight.shape[:2], weight.shape[2:]
@@ -1623,7 +1632,8 @@ class OpMixin(ElementwiseMixin, ReduceMixin):
       .sum([-1-i for i in range(1+len(oyx))], keepdim=True, dtype=dtype).reshape(bs, cout, *oyx)
     return ret if bias is None else ret.add(bias.reshape(1, -1, *[1] * len(HW)))
 
-  def conv_transpose2d(self, weight:Self, bias:Self|None=None, groups=1, stride=1, dilation=1, padding=0, output_padding=0) -> Self:
+  def conv_transpose2d(self, weight:Self, bias:Self|None=None, groups=1, stride=1, dilation=1,
+                       padding:int|str|Sequence[int]=0, output_padding=0) -> Self:
     """
     Applies a transposed convolution over a tensor with a given `weight` and optional `bias`.
 
@@ -1649,6 +1659,10 @@ class OpMixin(ElementwiseMixin, ReduceMixin):
     print(t.conv_transpose2d(w).numpy())
     ```
     """
+    if isinstance(padding, str):
+      if padding.lower() != "same": raise ValueError(f"Invalid padding string {padding!r}, only 'same' is supported")
+      _hw = weight.shape[2:]
+      padding = resolve_same_padding(self.shape[-len(_hw):], _hw, make_tuple(stride, len(_hw)), make_tuple(dilation, len(_hw)))
     x, w = self, weight.unflatten(0, (groups, -1)).transpose(1, 2).flip(*range(3, len(weight.shape)+1))
     HW = weight.shape[2:]
     padding = flat_to_grouped(resolve_pool_pads(padding, len(HW)))
